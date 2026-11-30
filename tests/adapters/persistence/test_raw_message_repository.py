@@ -2,10 +2,12 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from sqlalchemy import create_engine, inspect
+import pytest
+from sqlalchemy import create_engine, event, inspect
 from sqlalchemy.orm import Session, sessionmaker
 
 from fictional_engine.adapters.persistence.migration_support import packaged_alembic_config
+from fictional_engine.adapters.persistence.models import PendingTelegramProcessingRecord
 from fictional_engine.adapters.persistence.raw_message_repository import (
     SqlAlchemyRawMessageRepository,
 )
@@ -83,3 +85,37 @@ def test_repository_persists_exact_original_source_payload(
     assert result.stored_message.source_payload["unknown_nested_export"] == {
         "outer": {"inner": [1, 2, {"keep": True}]}
     }
+
+
+def test_live_ingestion_rolls_back_raw_version_if_pending_insert_fails(
+    migrated_session_factory: sessionmaker[Session], replay_fixture_path: Path
+) -> None:
+    repository = SqlAlchemyRawMessageRepository(migrated_session_factory)
+    envelope = load_fixture_envelopes(replay_fixture_path)[0]
+
+    def fail_insert(*args: object) -> None:
+        raise RuntimeError("injected pending insert failure")
+
+    event.listen(PendingTelegramProcessingRecord, "before_insert", fail_insert)
+    try:
+        with pytest.raises(RuntimeError, match="injected pending insert failure"):
+            repository.ingest_live_message(envelope.raw_message, envelope.source_payload)
+    finally:
+        event.remove(PendingTelegramProcessingRecord, "before_insert", fail_insert)
+    assert repository.list_messages() == []
+    assert repository.list_pending_live_messages(envelope.raw_message.channel_id) == []
+
+
+def test_live_duplicate_of_historical_version_is_queued_once(
+    migrated_session_factory: sessionmaker[Session], replay_fixture_path: Path
+) -> None:
+    repository = SqlAlchemyRawMessageRepository(migrated_session_factory)
+    envelope = load_fixture_envelopes(replay_fixture_path)[0]
+    original = repository.ingest_message(envelope.raw_message, envelope.source_payload)
+    assert repository.list_pending_live_messages(envelope.raw_message.channel_id) == []
+    duplicate = repository.ingest_live_message(envelope.raw_message, envelope.source_payload)
+    assert not duplicate.inserted and duplicate.stored_message.id == original.stored_message.id
+    assert len(repository.list_pending_live_messages(envelope.raw_message.channel_id)) == 1
+    repository.complete_live_message(original.stored_message.id, envelope.raw_message.channel_id)
+    repository.ingest_live_message(envelope.raw_message, envelope.source_payload)
+    assert repository.list_pending_live_messages(envelope.raw_message.channel_id) == []

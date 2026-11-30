@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 from sqlalchemy.orm import Session, sessionmaker
 
+from fictional_engine.adapters.persistence.database import build_session_factory
 from fictional_engine.adapters.persistence.raw_message_repository import (
     SqlAlchemyRawMessageRepository,
 )
@@ -302,6 +303,188 @@ async def test_restart_after_state_failure_reprocesses_raw_version_once(
     assert len(state.list_outbox_commands()) == 2
     position = positions.get_position(777000)
     assert position is not None and position.last_message_id == 500
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("crash_point", ["before_state", "after_state", "before_completion"])
+async def test_old_edit_recovers_without_redelivery(
+    sqlite_database_url: str,
+    migrated_session_factory: sessionmaker[Session],
+    crash_point: str,
+) -> None:
+    raw = SqlAlchemyRawMessageRepository(migrated_session_factory)
+    positions = SqlAlchemyTelegramPositionRepository(migrated_session_factory)
+    state = SqlAlchemyTradingStateRepository(migrated_session_factory)
+    t0 = datetime(2026, 9, 14, 10, 0, tzinfo=UTC)
+    initial = _incoming(channel_id=777000, message_id=80, message_date=t0, text="discount code")
+    newest = _incoming(channel_id=777000, message_id=140, message_date=t0, text="discount code")
+    edit = _incoming(
+        channel_id=777000,
+        message_id=80,
+        message_date=t0,
+        edit_date=datetime(2026, 9, 14, 10, 5, tzinfo=UTC),
+        text=INITIAL_ORDERS_TEXT,
+    )
+
+    def service(
+        factory: sessionmaker[Session], state_repo: Any
+    ) -> TelegramRealtimeProcessingService:
+        return TelegramRealtimeProcessingService(
+            RawMessageIngestionService(SqlAlchemyRawMessageRepository(factory)),
+            DeterministicMessageParser(preferred_provider="Cronos Markets"),
+            state_repo,
+            SqlAlchemyTelegramPositionRepository(factory),
+        )
+
+    await service(migrated_session_factory, state).process_source(
+        StubUpdateSource([initial, newest]), channel_id=777000
+    )
+    position = positions.get_position(777000)
+    assert position is not None and position.last_message_id == 140
+
+    class CrashState:
+        def apply_parsed_message(self, parsed_message: Any, source: Any) -> Any:
+            if crash_point == "after_state":
+                state.apply_parsed_message(parsed_message, source)
+            raise RuntimeError("injected crash")
+
+    class CrashCompletionRepository(SqlAlchemyRawMessageRepository):
+        def complete_live_message(self, raw_message_id: str, channel_id: int) -> None:
+            raise RuntimeError("injected crash")
+
+    failed = (
+        TelegramRealtimeProcessingService(
+            RawMessageIngestionService(CrashCompletionRepository(migrated_session_factory)),
+            DeterministicMessageParser(preferred_provider="Cronos Markets"),
+            state,
+            positions,
+        )
+        if crash_point == "before_completion"
+        else service(migrated_session_factory, CrashState())
+    )
+    with pytest.raises(RuntimeError, match="injected crash"):
+        await failed.process_source(StubUpdateSource([edit]), channel_id=777000)
+    versions = raw.list_message_versions(777000, 80)
+    assert len(versions) == 2
+    assert [item.id for item in raw.list_pending_live_messages(777000)] == [versions[1].id]
+    assert len(state.list_outbox_commands()) == (0 if crash_point == "before_state" else 2)
+
+    restarted_factory = build_session_factory(sqlite_database_url)
+    restarted_state = SqlAlchemyTradingStateRepository(restarted_factory)
+    restarted = service(restarted_factory, restarted_state)
+    source = StubUpdateSource([])
+    await restarted.process_source(source, channel_id=777000)
+    assert source.after_position_calls[0] is not None
+    assert source.after_position_calls[0].last_message_id == 140
+    assert len(restarted_state.list_orders()) == 2
+    commands = restarted_state.list_outbox_commands()
+    assert len(commands) == 2
+    assert raw.list_pending_live_messages(777000) == []
+    assert [event.version for event in restarted_state.list_processed_events()] == [2, 2]
+
+    await service(build_session_factory(sqlite_database_url), restarted_state).process_source(
+        StubUpdateSource([]), channel_id=777000
+    )
+    assert [command.id for command in restarted_state.list_outbox_commands()] == [
+        command.id for command in commands
+    ]
+    position = positions.get_position(777000)
+    assert position is not None and position.last_message_id == 140
+
+
+@pytest.mark.asyncio
+async def test_pending_recovery_is_ordered_scoped_and_fails_closed(
+    migrated_session_factory: sessionmaker[Session],
+) -> None:
+    raw = SqlAlchemyRawMessageRepository(migrated_session_factory)
+    t0 = datetime(2026, 9, 14, 10, 0, tzinfo=UTC)
+    updates = [
+        _incoming(channel_id=777000, message_id=80, message_date=t0, text="discount code"),
+        _incoming(channel_id=123456, message_id=1, message_date=t0, text="hello"),
+        _incoming(channel_id=777000, message_id=70, message_date=t0, text="Delete the order."),
+    ]
+    for update in updates:
+        raw.ingest_live_message(update.to_raw_message(), update.source_payload)
+    # Historical/replay ingestion does not opt into live recovery.
+    historical = _incoming(channel_id=777000, message_id=60, message_date=t0, text="hello")
+    raw.ingest_message(historical.to_raw_message(), historical.source_payload)
+
+    class FailingState:
+        def apply_parsed_message(self, parsed_message: Any, source: Any) -> Any:
+            raise RuntimeError("cannot apply pending")
+
+    source = StubUpdateSource([])
+    positions = SqlAlchemyTelegramPositionRepository(migrated_session_factory)
+    failed = TelegramRealtimeProcessingService(
+        RawMessageIngestionService(raw),
+        DeterministicMessageParser(preferred_provider="Cronos Markets"),
+        FailingState(),
+        positions,
+    )
+    with pytest.raises(RuntimeError, match="cannot apply pending"):
+        await failed.process_source(source, channel_id=777000)
+    assert source.after_position_calls == []
+    assert [item.message_id for item in raw.list_pending_live_messages(777000)] == [80, 70]
+    assert positions.get_position(777000) is None
+
+    state = CountingStateRepository(SqlAlchemyTradingStateRepository(migrated_session_factory))
+    restarted = TelegramRealtimeProcessingService(
+        RawMessageIngestionService(raw),
+        DeterministicMessageParser(preferred_provider="Cronos Markets"),
+        state,
+        positions,
+    )
+    await restarted.process_source(source, channel_id=777000)
+    assert state.message_ids == [80, 70]
+    assert raw.list_pending_live_messages(777000) == []
+    assert [item.message_id for item in raw.list_pending_live_messages(123456)] == [1]
+    assert len(state._inner.list_manual_reviews()) == 1
+    assert state._inner.list_outbox_commands() == []
+    await restarted.process_source(StubUpdateSource([]), channel_id=777000)
+    assert state.message_ids == [80, 70]
+
+
+@pytest.mark.asyncio
+async def test_recovery_does_not_skip_catchup_after_another_restart(
+    migrated_session_factory: sessionmaker[Session],
+) -> None:
+    raw = SqlAlchemyRawMessageRepository(migrated_session_factory)
+    positions = SqlAlchemyTelegramPositionRepository(migrated_session_factory)
+    state = SqlAlchemyTradingStateRepository(migrated_session_factory)
+    t0 = datetime(2026, 9, 14, 10, 0, tzinfo=UTC)
+    positions.advance_position(channel_id=777000, message_id=100, occurrence_timestamp=t0)
+    high = _incoming(channel_id=777000, message_id=200, message_date=t0, text="discount code")
+    raw.ingest_live_message(high.to_raw_message(), high.source_payload)
+
+    class InterruptedSource:
+        async def iter_messages(
+            self, *, channel_id: int, after_position: TelegramChannelPosition | None
+        ) -> AsyncIterator[TelegramIncomingMessage]:
+            assert after_position is not None and after_position.last_message_id == 100
+            if channel_id == 777000:
+                raise RuntimeError("interrupted before catch-up")
+            yield high
+
+    def service() -> TelegramRealtimeProcessingService:
+        return TelegramRealtimeProcessingService(
+            RawMessageIngestionService(raw),
+            DeterministicMessageParser(preferred_provider="Cronos Markets"),
+            state,
+            positions,
+        )
+
+    with pytest.raises(RuntimeError, match="interrupted before catch-up"):
+        await service().process_source(InterruptedSource(), channel_id=777000)
+    assert raw.list_pending_live_messages(777000) == []
+    position = positions.get_position(777000)
+    assert position is not None and position.last_message_id == 100
+
+    older = _incoming(channel_id=777000, message_id=101, message_date=t0, text="discount code")
+    source = StubUpdateSource([older])
+    await service().process_source(source, channel_id=777000)
+    assert source.after_position_calls[0] is not None
+    assert source.after_position_calls[0].last_message_id == 100
+    assert len(raw.list_message_versions(777000, 101)) == 1
 
 
 @pytest.mark.asyncio

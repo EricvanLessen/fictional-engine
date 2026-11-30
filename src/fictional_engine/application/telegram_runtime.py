@@ -9,7 +9,7 @@ from typing import Any, Protocol
 from fictional_engine.application.ingestion import RawMessageIngestionService
 from fictional_engine.application.parsing import DeterministicMessageParser
 from fictional_engine.domain.parsing import MessageSource, ParsedMessage, ParseStatus
-from fictional_engine.domain.raw_messages import RawTelegramMessage
+from fictional_engine.domain.raw_messages import RawTelegramMessage, StoredRawTelegramMessage
 from fictional_engine.domain.state import MessageProcessingResult
 
 
@@ -117,6 +117,9 @@ class TelegramRealtimeProcessingService:
         *,
         channel_id: int,
     ) -> TelegramProcessingSummary:
+        for stored_message in self._ingestion_service.list_pending_live(channel_id):
+            self._process_stored_message(stored_message, advance_position=False)
+
         position = self._position_repository.get_position(channel_id)
         self._logger.info(
             "telegram.catchup_started",
@@ -145,7 +148,7 @@ class TelegramRealtimeProcessingService:
             )
 
             raw_message = incoming.to_raw_message()
-            ingestion = self._ingestion_service.ingest(raw_message, incoming.source_payload)
+            ingestion = self._ingestion_service.ingest_live(raw_message, incoming.source_payload)
 
             if not ingestion.inserted:
                 duplicates += 1
@@ -173,52 +176,7 @@ class TelegramRealtimeProcessingService:
                     },
                 )
 
-            source_message = MessageSource.from_stored_message(ingestion.stored_message)
-            parsed_message = self._parser.parse(source_message)
-            self._logger.info(
-                "parser.manual_review"
-                if parsed_message.status == ParseStatus.MANUAL_REVIEW
-                else "parser.completed",
-                extra={
-                    "channel_id": incoming.channel_id,
-                    "message_id": incoming.message_id,
-                    "version": ingestion.stored_message.version,
-                    "classification": parsed_message.classification.value,
-                    "event_count": len(parsed_message.events),
-                },
-            )
-
-            processing = self._trading_state_repository.apply_parsed_message(
-                parsed_message,
-                source_message,
-            )
-            self._logger.info(
-                "state.applied",
-                extra={
-                    "channel_id": incoming.channel_id,
-                    "message_id": incoming.message_id,
-                    "version": ingestion.stored_message.version,
-                    "applied_event_count": len(processing.applied_events),
-                },
-            )
-
-            outbox_count = sum(len(item.outbox_command_ids) for item in processing.applied_events)
-            if outbox_count > 0:
-                self._logger.info(
-                    "outbox.created",
-                    extra={
-                        "channel_id": incoming.channel_id,
-                        "message_id": incoming.message_id,
-                        "version": ingestion.stored_message.version,
-                        "count": outbox_count,
-                    },
-                )
-
-            self._position_repository.advance_position(
-                channel_id=incoming.channel_id,
-                message_id=incoming.message_id,
-                occurrence_timestamp=_ensure_utc(ingestion.stored_message.occurrence_timestamp),
-            )
+            self._process_stored_message(ingestion.stored_message)
 
         self._logger.info(
             "telegram.catchup_completed",
@@ -234,6 +192,54 @@ class TelegramRealtimeProcessingService:
             inserted=inserted,
             duplicates=duplicates,
         )
+
+    def _process_stored_message(
+        self, stored: StoredRawTelegramMessage, *, advance_position: bool = True
+    ) -> None:
+        source_message = MessageSource.from_stored_message(stored)
+        parsed_message = self._parser.parse(source_message)
+        self._logger.info(
+            "parser.manual_review"
+            if parsed_message.status == ParseStatus.MANUAL_REVIEW
+            else "parser.completed",
+            extra={
+                "channel_id": stored.channel_id,
+                "message_id": stored.message_id,
+                "version": stored.version,
+                "classification": parsed_message.classification.value,
+                "event_count": len(parsed_message.events),
+            },
+        )
+        processing = self._trading_state_repository.apply_parsed_message(
+            parsed_message, source_message
+        )
+        self._logger.info(
+            "state.applied",
+            extra={
+                "channel_id": stored.channel_id,
+                "message_id": stored.message_id,
+                "version": stored.version,
+                "applied_event_count": len(processing.applied_events),
+            },
+        )
+        outbox_count = sum(len(item.outbox_command_ids) for item in processing.applied_events)
+        if outbox_count > 0:
+            self._logger.info(
+                "outbox.created",
+                extra={
+                    "channel_id": stored.channel_id,
+                    "message_id": stored.message_id,
+                    "version": stored.version,
+                    "count": outbox_count,
+                },
+            )
+        if advance_position:
+            self._position_repository.advance_position(
+                channel_id=stored.channel_id,
+                message_id=stored.message_id,
+                occurrence_timestamp=_ensure_utc(stored.occurrence_timestamp),
+            )
+        self._ingestion_service.complete_live(stored.id, stored.channel_id)
 
 
 def _ensure_utc(value: datetime) -> datetime:

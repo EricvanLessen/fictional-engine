@@ -55,6 +55,17 @@ class RawTelegramMessageRecord(Base):
     previous_version: Mapped[RawTelegramMessageRecord | None] = relationship(remote_side=[id])
 
 
+class PendingTelegramProcessingRecord(Base):
+    __tablename__ = "telegram_processing"
+
+    sequence: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    raw_message_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("raw_telegram_message_versions.id"), nullable=False, unique=True
+    )
+    channel_id: Mapped[int] = mapped_column(Integer, nullable=False, index=True)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
 class TelegramChannelPositionRecord(Base):
     __tablename__ = "telegram_channel_positions"
     __table_args__ = (UniqueConstraint("channel_id", name="uq_telegram_channel_positions_channel"),)

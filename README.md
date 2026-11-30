@@ -113,6 +113,44 @@ The authoritative append-only control ref for both agents is `refs/heads/copilot
 
 See [docs/DEVELOPMENT_AUTOMATION_OPERATIONS.md](docs/DEVELOPMENT_AUTOMATION_OPERATIONS.md) for required environment variables and the dispatcher entrypoint command.
 
+## M4 Telegram user-session adapter
+
+M4 adds a read-only MTProto adapter with deterministic catch-up and restart-safe processing.
+
+- only the configured channel is processed during listen
+- new and edited messages are stored as immutable versions before parsing
+- duplicate versions resume parsing and state application idempotently
+- bounded catch-up with overlap recovers late edits
+- handlers buffer live messages while catch-up runs, then process updates sequentially
+- reconnect/backoff and flood-wait paths preserve idempotency
+- runtime is shadow-only and never calls TradeLocker in M4
+
+CLI commands:
+
+```bash
+fictional-engine-telegram login
+fictional-engine-telegram list-dialogs
+fictional-engine-telegram listen
+```
+
+Required Telegram configuration:
+
+- `TELEGRAM_API_ID`
+- `TELEGRAM_API_HASH`
+- `TELEGRAM_PHONE_NUMBER` (login only)
+- `TELEGRAM_SESSION_PATH`
+- `TELEGRAM_CATCHUP_LIMIT`
+- `TELEGRAM_CHANNEL_ID` (required for listen only)
+
+For local setup, configure these values in an uncommitted `.env`, run `login` interactively
+to authorize the user session (including 2FA when requested), then use `list-dialogs` to
+identify the channel ID and start `listen`. The session file is private credential material;
+back it up securely and never commit or share it. The listener is non-interactive and must
+be restarted after its session is revoked. Catch-up is bounded by the configured limit and
+overlap; outages longer than that window or edits outside the overlap require manual review
+and reconciliation. If more messages than the configured limit are found after a checkpoint,
+the listener stops instead of advancing past a gap. No broker execution is enabled.
+
 ## Container
 
 - Build and run with Docker Compose:

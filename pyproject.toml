@@ -15,6 +15,7 @@ dependencies = [
   "pydantic-settings>=2.5,<3.0",
   "sqlalchemy>=2.0,<3.0",
   "pyyaml>=6.0,<7.0",
+  "telethon>=1.36,<1.38",
 ]
 
 [project.optional-dependencies]
@@ -30,6 +31,7 @@ dev = [
 fictional-engine = "fictional_engine.main:main"
 fictional-engine-replay = "fictional_engine.application.replay_cli:main"
 development-automation-dispatch = "development_automation.entrypoint:main"
+fictional-engine-telegram = "fictional_engine.application.telegram_cli:main"
 
 [tool.setuptools]
 package-dir = {"" = "src"}

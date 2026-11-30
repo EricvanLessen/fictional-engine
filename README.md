@@ -155,7 +155,9 @@ the processing queue does not coordinate concurrent listeners. The migration doe
 pre-upgrade raw versions because historical fixture data and completed messages cannot be
 distinguished reliably from stranded updates. Manually reconcile potentially stranded pre-upgrade
 data before relying on recovery; do not blindly replay the raw history. If pending processing
-fails, the listener stops before catch-up and retries on restart. If more messages than the
+fails, the listener stops before catch-up and retries on restart. Recovery leaves the checkpoint
+unchanged so catch-up cannot skip older updates, even if another restart occurs before catch-up.
+If more messages than the
 configured limit are found after a checkpoint,
 the listener stops instead of advancing past a gap. No broker execution is enabled.
 

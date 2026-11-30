@@ -118,7 +118,7 @@ class TelegramRealtimeProcessingService:
         channel_id: int,
     ) -> TelegramProcessingSummary:
         for stored_message in self._ingestion_service.list_pending_live(channel_id):
-            self._process_stored_message(stored_message)
+            self._process_stored_message(stored_message, advance_position=False)
 
         position = self._position_repository.get_position(channel_id)
         self._logger.info(
@@ -193,7 +193,9 @@ class TelegramRealtimeProcessingService:
             duplicates=duplicates,
         )
 
-    def _process_stored_message(self, stored: StoredRawTelegramMessage) -> None:
+    def _process_stored_message(
+        self, stored: StoredRawTelegramMessage, *, advance_position: bool = True
+    ) -> None:
         source_message = MessageSource.from_stored_message(stored)
         parsed_message = self._parser.parse(source_message)
         self._logger.info(
@@ -231,11 +233,12 @@ class TelegramRealtimeProcessingService:
                     "count": outbox_count,
                 },
             )
-        self._position_repository.advance_position(
-            channel_id=stored.channel_id,
-            message_id=stored.message_id,
-            occurrence_timestamp=_ensure_utc(stored.occurrence_timestamp),
-        )
+        if advance_position:
+            self._position_repository.advance_position(
+                channel_id=stored.channel_id,
+                message_id=stored.message_id,
+                occurrence_timestamp=_ensure_utc(stored.occurrence_timestamp),
+            )
         self._ingestion_service.complete_live(stored.id, stored.channel_id)
 
 

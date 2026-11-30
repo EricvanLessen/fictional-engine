@@ -445,6 +445,49 @@ async def test_pending_recovery_is_ordered_scoped_and_fails_closed(
 
 
 @pytest.mark.asyncio
+async def test_recovery_does_not_skip_catchup_after_another_restart(
+    migrated_session_factory: sessionmaker[Session],
+) -> None:
+    raw = SqlAlchemyRawMessageRepository(migrated_session_factory)
+    positions = SqlAlchemyTelegramPositionRepository(migrated_session_factory)
+    state = SqlAlchemyTradingStateRepository(migrated_session_factory)
+    t0 = datetime(2026, 9, 14, 10, 0, tzinfo=UTC)
+    positions.advance_position(channel_id=777000, message_id=100, occurrence_timestamp=t0)
+    high = _incoming(channel_id=777000, message_id=200, message_date=t0, text="discount code")
+    raw.ingest_live_message(high.to_raw_message(), high.source_payload)
+
+    class InterruptedSource:
+        async def iter_messages(
+            self, *, channel_id: int, after_position: TelegramChannelPosition | None
+        ) -> AsyncIterator[TelegramIncomingMessage]:
+            assert after_position is not None and after_position.last_message_id == 100
+            if channel_id == 777000:
+                raise RuntimeError("interrupted before catch-up")
+            yield high
+
+    def service() -> TelegramRealtimeProcessingService:
+        return TelegramRealtimeProcessingService(
+            RawMessageIngestionService(raw),
+            DeterministicMessageParser(preferred_provider="Cronos Markets"),
+            state,
+            positions,
+        )
+
+    with pytest.raises(RuntimeError, match="interrupted before catch-up"):
+        await service().process_source(InterruptedSource(), channel_id=777000)
+    assert raw.list_pending_live_messages(777000) == []
+    position = positions.get_position(777000)
+    assert position is not None and position.last_message_id == 100
+
+    older = _incoming(channel_id=777000, message_id=101, message_date=t0, text="discount code")
+    source = StubUpdateSource([older])
+    await service().process_source(source, channel_id=777000)
+    assert source.after_position_calls[0] is not None
+    assert source.after_position_calls[0].last_message_id == 100
+    assert len(raw.list_message_versions(777000, 101)) == 1
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("error", [RuntimeError("unauthorized"), ValueError("invalid")])
 async def test_fatal_errors_are_not_retried(error: Exception) -> None:
     class FatalClient(StubMtprotoClient):

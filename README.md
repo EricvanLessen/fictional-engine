@@ -120,6 +120,7 @@ M4 adds a read-only MTProto adapter with deterministic catch-up and restart-safe
 - only the configured channel is processed during listen
 - new and edited messages are stored as immutable versions before parsing
 - duplicate versions resume parsing and state application idempotently
+- live ingestion atomically records pending processing, recovered in ingestion order before catch-up
 - bounded catch-up with overlap recovers late edits
 - handlers buffer live messages while catch-up runs, then process updates sequentially
 - reconnect/backoff and flood-wait paths preserve idempotency
@@ -148,7 +149,14 @@ identify the channel ID and start `listen`. The session file is private credenti
 back it up securely and never commit or share it. The listener is non-interactive and must
 be restarted after its session is revoked. Catch-up is bounded by the configured limit and
 overlap; outages longer than that window or edits outside the overlap require manual review
-and reconciliation. If more messages than the configured limit are found after a checkpoint,
+and reconciliation if they were not stored. Stored pending live versions are recovered without
+Telegram redelivery, including edits outside the overlap. Run only one listener per channel:
+the processing queue does not coordinate concurrent listeners. The migration does not backfill
+pre-upgrade raw versions because historical fixture data and completed messages cannot be
+distinguished reliably from stranded updates. Manually reconcile potentially stranded pre-upgrade
+data before relying on recovery; do not blindly replay the raw history. If pending processing
+fails, the listener stops before catch-up and retries on restart. If more messages than the
+configured limit are found after a checkpoint,
 the listener stops instead of advancing past a gap. No broker execution is enabled.
 
 ## Container

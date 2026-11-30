@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from typing import Any
 from uuid import uuid4
 
@@ -7,7 +8,10 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
-from fictional_engine.adapters.persistence.models import RawTelegramMessageRecord
+from fictional_engine.adapters.persistence.models import (
+    PendingTelegramProcessingRecord,
+    RawTelegramMessageRecord,
+)
 from fictional_engine.application.ingestion import IngestionResult
 from fictional_engine.domain.raw_messages import RawTelegramMessage, StoredRawTelegramMessage
 
@@ -19,9 +23,27 @@ class SqlAlchemyRawMessageRepository:
     def ingest_message(
         self, raw_message: RawTelegramMessage, source_payload: dict[str, Any]
     ) -> IngestionResult:
+        return self._ingest_message(raw_message, source_payload, live=False)
+
+    def ingest_live_message(
+        self, raw_message: RawTelegramMessage, source_payload: dict[str, Any]
+    ) -> IngestionResult:
+        return self._ingest_message(raw_message, source_payload, live=True)
+
+    def _ingest_message(
+        self, raw_message: RawTelegramMessage, source_payload: dict[str, Any], *, live: bool
+    ) -> IngestionResult:
         with self._session_factory() as session:
             existing = self._find_existing(session, raw_message)
             if existing is not None:
+                if live:
+                    self._ensure_live_processing(session, existing)
+                    try:
+                        session.commit()
+                    except IntegrityError:
+                        session.rollback()
+                        if not self._has_live_processing(session, existing.id):
+                            raise
                 return IngestionResult(stored_message=_to_domain(existing), inserted=False)
 
             latest = self._find_latest_version(
@@ -47,6 +69,12 @@ class SqlAlchemyRawMessageRepository:
                 deduplication_key=raw_message.deduplication_key,
             )
             session.add(record)
+            if live:
+                session.add(
+                    PendingTelegramProcessingRecord(
+                        raw_message_id=record.id, channel_id=record.channel_id
+                    )
+                )
 
             try:
                 session.commit()
@@ -55,9 +83,70 @@ class SqlAlchemyRawMessageRepository:
                 existing = self._find_existing(session, raw_message)
                 if existing is None:
                     raise
+                if live:
+                    self._ensure_live_processing(session, existing)
+                    try:
+                        session.commit()
+                    except IntegrityError:
+                        session.rollback()
+                        if not self._has_live_processing(session, existing.id):
+                            raise
                 return IngestionResult(stored_message=_to_domain(existing), inserted=False)
 
             return IngestionResult(stored_message=_to_domain(record), inserted=True)
+
+    @staticmethod
+    def _has_live_processing(session: Session, raw_message_id: str) -> bool:
+        return session.scalar(
+            select(PendingTelegramProcessingRecord.sequence).where(
+                PendingTelegramProcessingRecord.raw_message_id == raw_message_id
+            )
+        ) is not None
+
+    def _ensure_live_processing(self, session: Session, record: RawTelegramMessageRecord) -> None:
+        if not self._has_live_processing(session, record.id):
+            session.add(
+                PendingTelegramProcessingRecord(
+                    raw_message_id=record.id, channel_id=record.channel_id
+                )
+            )
+
+    def list_pending_live_messages(self, channel_id: int) -> list[StoredRawTelegramMessage]:
+        with self._session_factory() as session:
+            statement = (
+                select(PendingTelegramProcessingRecord, RawTelegramMessageRecord)
+                .outerjoin(
+                    RawTelegramMessageRecord,
+                    PendingTelegramProcessingRecord.raw_message_id == RawTelegramMessageRecord.id,
+                )
+                .where(
+                    PendingTelegramProcessingRecord.channel_id == channel_id,
+                    PendingTelegramProcessingRecord.completed_at.is_(None),
+                )
+                .order_by(PendingTelegramProcessingRecord.sequence)
+            )
+            result = []
+            for pending, record in session.execute(statement):
+                if record is None or record.channel_id != pending.channel_id:
+                    raise RuntimeError(
+                        "pending Telegram processing references an invalid raw version"
+                    )
+                result.append(_to_domain(record))
+            return result
+
+    def complete_live_message(self, raw_message_id: str, channel_id: int) -> None:
+        with self._session_factory() as session:
+            record = session.scalar(
+                select(PendingTelegramProcessingRecord).where(
+                    PendingTelegramProcessingRecord.raw_message_id == raw_message_id,
+                    PendingTelegramProcessingRecord.channel_id == channel_id,
+                )
+            )
+            if record is None:
+                raise RuntimeError("missing Telegram processing record")
+            if record.completed_at is None:
+                record.completed_at = datetime.now(UTC)
+                session.commit()
 
     def list_messages(self) -> list[StoredRawTelegramMessage]:
         with self._session_factory() as session:

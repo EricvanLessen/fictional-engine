@@ -2,8 +2,10 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import yaml  # type: ignore[import-untyped]
 
-def test_dispatcher_workflow_sets_event_path_after_runner_start() -> None:
+
+def test_dispatcher_workflow_is_retired_and_manual_only() -> None:
     workflow_path = (
         Path(__file__).resolve().parents[2]
         / ".github"
@@ -11,21 +13,22 @@ def test_dispatcher_workflow_sets_event_path_after_runner_start() -> None:
         / "development-automation-dispatcher.yml"
     )
 
-    workflow_text = workflow_path.read_text(encoding="utf-8")
+    workflow = yaml.load(workflow_path.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
 
-    assert 'EVENT_PATH: ${{ runner.temp }}/development-automation-event.json' not in workflow_text
-    assert (
-        '- name: Configure dispatcher paths' in workflow_text
-        and 'EVENT_PATH=$RUNNER_TEMP/development-automation-event.json' in workflow_text
-        and '$GITHUB_ENV' in workflow_text
-    )
-    assert 'GITHUB_CONTROL_TOKEN: ${{ github.token }}' in workflow_text
-    assert "DEVELOPMENT_AUTOMATION_CODING_PROVIDER: cline" in workflow_text
-    assert "DEVELOPMENT_AUTOMATION_REVIEW_PROVIDER: openrouter" in workflow_text
-    assert "npm install --global cline@3.0.62" in workflow_text
-    assert (
-        "CLINE_GITHUB_TOKEN: "
-        "${{ secrets.CLINE_GITHUB_TOKEN || secrets.COPILOT_AGENT_TOKEN }}"
-    ) in workflow_text
-    assert "OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}" in workflow_text
-    assert "OPENAI_API_KEY" not in workflow_text
+    assert workflow["on"] == {"workflow_dispatch": ""}
+    assert workflow["permissions"] == {"contents": "read"}
+    assert workflow["jobs"] == {
+        "retired": {
+            "runs-on": "ubuntu-latest",
+            "steps": [
+                {
+                    "name": "Explain retired workflow",
+                    "run": (
+                        'echo "The Cline/OpenRouter dispatcher is retired."\n'
+                        'echo "Development tasks are created as GitHub issues and assigned '
+                        'directly to GitHub Copilot."\n'
+                    ),
+                }
+            ],
+        }
+    }

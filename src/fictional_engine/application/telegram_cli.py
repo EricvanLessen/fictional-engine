@@ -7,6 +7,8 @@ import logging
 from collections.abc import Sequence
 from pathlib import Path
 
+from sqlalchemy.engine import make_url
+
 from fictional_engine.adapters.persistence.database import build_session_factory
 from fictional_engine.adapters.persistence.raw_message_repository import (
     SqlAlchemyRawMessageRepository,
@@ -86,6 +88,9 @@ async def _run_listen(session_path: Path, settings: EngineSettings) -> int:
     if channel_id is None:
         raise ValueError("TELEGRAM_CHANNEL_ID is required for listen")
 
+    url = make_url(settings.database_url)
+    if url.drivername == "sqlite" and url.database and url.database != ":memory:":
+        Path(url.database).parent.mkdir(parents=True, exist_ok=True)
     run_migrations(settings.database_url)
     session_factory = build_session_factory(settings.database_url)
 

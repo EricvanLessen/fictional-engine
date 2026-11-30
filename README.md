@@ -148,7 +148,8 @@ identify the channel ID and start `listen`. The session file is private credenti
 back it up securely and never commit or share it. The listener is non-interactive and must
 be restarted after its session is revoked. Catch-up is bounded by the configured limit and
 overlap; outages longer than that window or edits outside the overlap require manual review
-and reconciliation. No broker execution is enabled.
+and reconciliation. If more messages than the configured limit are found after a checkpoint,
+the listener stops instead of advancing past a gap. No broker execution is enabled.
 
 ## Container
 

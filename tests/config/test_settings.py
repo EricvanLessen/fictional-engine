@@ -50,6 +50,15 @@ def test_defaults_are_safe(monkeypatch: pytest.MonkeyPatch) -> None:
     assert settings.telegram_catchup_limit == 200
 
 
+def test_empty_optional_environment_values_are_unset(monkeypatch: pytest.MonkeyPatch) -> None:
+    set_minimum_required_env(monkeypatch)
+    monkeypatch.setenv("TELEGRAM_CHANNEL_ID", "")
+    monkeypatch.setenv("TRADELOCKER_BASE_URL", "")
+    settings = EngineSettings()
+    assert settings.telegram_channel_id is None
+    assert settings.tradelocker_base_url is None
+
+
 def test_rejects_allow_live_trading(monkeypatch: pytest.MonkeyPatch) -> None:
     set_minimum_required_env(monkeypatch)
     monkeypatch.setenv("ALLOW_LIVE_TRADING", "true")

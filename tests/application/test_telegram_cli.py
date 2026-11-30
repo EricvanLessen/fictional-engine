@@ -81,3 +81,28 @@ def test_list_dialogs_allows_missing_channel_id(
     monkeypatch.setattr(telegram_cli, "_run_list_dialogs", fake_list_dialogs)
 
     assert telegram_cli.main(["list-dialogs"]) == 0
+
+
+@pytest.mark.asyncio
+async def test_listen_creates_default_sqlite_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from fictional_engine.application import telegram_cli
+
+    settings = _base_settings(monkeypatch).model_copy(
+        update={
+            "telegram_channel_id": 777000,
+            "database_url": f"sqlite:///{tmp_path / 'data' / 'engine.db'}",
+        }
+    )
+
+    class FakeService:
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            pass
+
+        async def process_source(self, *args: object, **kwargs: object) -> None:
+            pass
+
+    monkeypatch.setattr(telegram_cli, "TelegramRealtimeProcessingService", FakeService)
+    assert await telegram_cli._run_listen(tmp_path / "session", settings) == 0
+    assert (tmp_path / "data" / "engine.db").exists()

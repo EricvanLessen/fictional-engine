@@ -108,6 +108,7 @@ class ReadOnlyTelegramMtprotoAdapter:
             except (
                 ConnectionError,
                 TimeoutError,
+                asyncio.IncompleteReadError,
                 ServerError,
                 RpcCallFailError,
                 FloodWaitError,

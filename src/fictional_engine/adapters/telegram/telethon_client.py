@@ -132,9 +132,7 @@ class TelethonUserSessionClient:
                 after_position=after_position,
                 catchup_limit=catchup_limit,
             )
-            for message in history:
-                queue.put_nowait(message)
-            for message in buffered:
+            for message in sorted([*history, *buffered], key=_message_sort_key):
                 queue.put_nowait(message)
             catching_up = False
 
@@ -172,10 +170,9 @@ class TelethonUserSessionClient:
             min_id = max(after_position.last_message_id - self._overlap, 0)
 
         try:
-            messages = [
+            fetched = [
                 item
-                async for item in client.iter_messages(entity, limit=limit, min_id=min_id)
-                if _is_supported_message(item, channel_id=channel_id)
+                async for item in client.iter_messages(entity, limit=limit + 1, min_id=min_id)
             ]
         except FloodWaitError as exc:
             raise TelegramReconnectableError(
@@ -183,7 +180,12 @@ class TelethonUserSessionClient:
                 retry_after_seconds=float(exc.seconds),
             ) from exc
 
-        messages.sort(key=lambda message: _message_sort_key(message))
+        if after_position is not None and len(fetched) > limit:
+            raise RuntimeError("telegram catch-up limit exceeded; manual reconciliation required")
+        messages = [
+            item for item in fetched[:limit] if _is_supported_message(item, channel_id=channel_id)
+        ]
+        messages.sort(key=_message_sort_key)
         return messages
 
     def _build_client(self) -> TelegramClient:

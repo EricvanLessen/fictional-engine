@@ -23,7 +23,10 @@ from fictional_engine.adapters.telegram.telethon_client import (
     _to_incoming,
 )
 from fictional_engine.application.ingestion import RawMessageIngestionService
-from fictional_engine.application.telegram_runtime import TelegramIncomingMessage
+from fictional_engine.application.telegram_runtime import (
+    TelegramChannelPosition,
+    TelegramIncomingMessage,
+)
 
 
 @dataclass
@@ -114,6 +117,48 @@ async def test_catchup_handoff_and_live_message_and_edit() -> None:
     edit = await asyncio.wait_for(anext(stream), 1)
     assert edit.message_id == 103 and edit.is_edit
     await stream.aclose()
+    assert not fake.handlers
+
+
+@pytest.mark.asyncio
+async def test_handoff_orders_buffered_original_before_history_edit() -> None:
+    class EditedHistory(FakeTelethon):
+        async def iter_messages(self, entity: Any, **kwargs: Any) -> Any:
+            await self.handlers[0](SimpleNamespace(message=FakeMessage(101)))
+            yield FakeMessage(101, edited=True)
+
+    fake = EditedHistory()
+    client = TelethonUserSessionClient(
+        api_id=1, api_hash="test", session_path=Path("unused"), phone_number=None
+    )
+    client._client = fake
+    stream = cast(
+        AsyncGenerator[TelegramIncomingMessage, None],
+        client.iter_channel_messages(channel_id=777000, after_position=None, catchup_limit=20),
+    )
+    assert not (await anext(stream)).is_edit
+    assert (await anext(stream)).is_edit
+    await stream.aclose()
+
+
+@pytest.mark.asyncio
+async def test_catchup_limit_gap_fails_before_emitting_updates() -> None:
+    class LargeHistory(FakeTelethon):
+        async def iter_messages(self, entity: Any, **kwargs: Any) -> Any:
+            for message_id in (103, 102, 101):
+                yield FakeMessage(message_id)
+
+    fake = LargeHistory()
+    client = TelethonUserSessionClient(
+        api_id=1, api_hash="test", session_path=Path("unused"), phone_number=None
+    )
+    client._client = fake
+    position = TelegramChannelPosition(777000, 100, datetime(2026, 9, 14, tzinfo=UTC))
+    stream = client.iter_channel_messages(
+        channel_id=777000, after_position=position, catchup_limit=2
+    )
+    with pytest.raises(RuntimeError, match="catch-up limit exceeded"):
+        await anext(stream)
     assert not fake.handlers
 
 

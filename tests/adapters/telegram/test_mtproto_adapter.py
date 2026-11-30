@@ -351,8 +351,13 @@ async def test_mtproto_adapter_reconnects_with_floodwait(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "disconnect_error",
+    [ConnectionError("synthetic disconnect"), asyncio.IncompleteReadError(b"", 1)],
+)
 async def test_reconnect_catches_up_from_latest_message_id_after_old_edit(
     monkeypatch: pytest.MonkeyPatch,
+    disconnect_error: Exception,
 ) -> None:
     t0 = datetime(2026, 9, 14, 11, 0, tzinfo=UTC)
     newest = _incoming(channel_id=777000, message_id=700, message_date=t0, text="hello")
@@ -376,7 +381,7 @@ async def test_reconnect_catches_up_from_latest_message_id_after_old_edit(
             if len(self.after_positions) == 1:
                 yield newest
                 yield old_edit
-                raise ConnectionError("synthetic disconnect")
+                raise disconnect_error
             yield newest
 
     async def no_wait(seconds: float) -> None:

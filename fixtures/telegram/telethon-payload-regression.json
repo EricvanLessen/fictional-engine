@@ -1,0 +1,9 @@
+{
+  "_": "Message",
+  "id": 101,
+  "message": "Synthetic test message",
+  "entities": [{"_": "MessageEntityBold", "offset": 0, "length": 9, "future_field": {"flag": true}}],
+  "reply_to": {"_": "MessageReplyHeader", "reply_to_msg_id": 88},
+  "fwd_from": {"_": "MessageFwdHeader", "unknown": ["one", {"two": 2}]},
+  "media": {"_": "MessageMediaDocument", "document": {"attributes": [{"unknown": "retained"}]}}
+}

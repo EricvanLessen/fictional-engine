@@ -161,6 +161,26 @@ If more messages than the
 configured limit are found after a checkpoint,
 the listener stops instead of advancing past a gap. No broker execution is enabled.
 
+## M5a TradeLocker demo diagnostic
+
+The opt-in `fictional-engine-tradelocker diagnose` command authenticates only against the
+fixed TradeLocker demo API host. It lists demo accounts, requires an exact configured
+`TRADELOCKER_ACCOUNT_ID`, resolves only an exact `BROKER_SYMBOL` name in that account,
+and reports the instrument identifiers, available INFO/TRADE routes, and available lot
+metadata. The command performs no order, position, or outbox operations.
+
+Set `TRADELOCKER_USERNAME`, `TRADELOCKER_PASSWORD`, `TRADELOCKER_SERVER`,
+`TRADELOCKER_ACCOUNT_ID`, and `BROKER_SYMBOL` in an uncommitted local `.env`, then run:
+
+```bash
+fictional-engine-tradelocker diagnose
+```
+
+For refresh-token authentication, set `TRADELOCKER_REFRESH_TOKEN` instead of the
+username/password/server values. Keep all TradeLocker credentials and tokens local;
+the command never prints tokens. This diagnostic is read-only and its mocked tests do
+not verify broker-specific symbol mappings. CI does not call the external API.
+
 ## Container
 
 - Build and run with Docker Compose:

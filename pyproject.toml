@@ -32,6 +32,7 @@ fictional-engine = "fictional_engine.main:main"
 fictional-engine-replay = "fictional_engine.application.replay_cli:main"
 development-automation-dispatch = "development_automation.entrypoint:main"
 fictional-engine-telegram = "fictional_engine.application.telegram_cli:main"
+fictional-engine-tradelocker = "fictional_engine.application.tradelocker_cli:main"
 
 [tool.setuptools]
 package-dir = {"" = "src"}

@@ -23,7 +23,11 @@ def clear_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
         "TRADELOCKER_BASE_URL",
         "TRADELOCKER_USERNAME",
         "TRADELOCKER_PASSWORD",
+        "TRADELOCKER_SERVER",
+        "TRADELOCKER_REFRESH_TOKEN",
         "TRADELOCKER_ACCOUNT_ID",
+        "TRADELOCKER_ENV",
+        "BROKER_SYMBOL",
         "DATABASE_URL",
         "LOG_LEVEL",
     ]
@@ -188,3 +192,35 @@ def test_validation_error_hides_input_values_regression(
     assert (
         secret_password not in error_str
     ), f"Secret TRADELOCKER_PASSWORD leaked in validation error string: {error_str}"
+
+
+def test_diagnostic_settings_require_explicit_demo_account_and_symbol(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from fictional_engine.config.settings import TradeLockerDiagnosticSettings
+
+    monkeypatch.setenv("TRADELOCKER_USERNAME", "user@example.invalid")
+    monkeypatch.setenv("TRADELOCKER_PASSWORD", "local-secret")
+    monkeypatch.setenv("TRADELOCKER_SERVER", "DemoServer")
+    monkeypatch.setenv("TRADELOCKER_ACCOUNT_ID", "7001")
+    monkeypatch.setenv("BROKER_SYMBOL", "US30")
+
+    settings = TradeLockerDiagnosticSettings()
+
+    assert settings.environment == "demo"
+    assert settings.tradelocker_account_id == "7001"
+    assert settings.broker_symbol == "US30"
+
+
+def test_diagnostic_settings_reject_live_environment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from fictional_engine.config.settings import TradeLockerDiagnosticSettings
+
+    monkeypatch.setenv("TRADELOCKER_ENV", "live")
+    monkeypatch.setenv("TRADELOCKER_ACCOUNT_ID", "7001")
+    monkeypatch.setenv("BROKER_SYMBOL", "US30")
+    monkeypatch.setenv("TRADELOCKER_REFRESH_TOKEN", "local-refresh-token")
+
+    with pytest.raises(ValidationError):
+        TradeLockerDiagnosticSettings()

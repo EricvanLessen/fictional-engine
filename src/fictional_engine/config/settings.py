@@ -89,6 +89,45 @@ class EngineSettings(BaseSettings):
         }
 
 
+class TradeLockerDiagnosticSettings(BaseSettings):
+    """Local settings for the opt-in, read-only demo diagnostic."""
+
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        case_sensitive=False,
+        env_ignore_empty=True,
+        extra="ignore",
+        hide_input_in_errors=True,
+    )
+
+    environment: Literal["demo"] = Field(
+        default="demo",
+        validation_alias=AliasChoices("TRADELOCKER_ENV", "environment"),
+    )
+    tradelocker_username: SecretStr | None = None
+    tradelocker_password: SecretStr | None = None
+    tradelocker_server: str | None = None
+    tradelocker_refresh_token: SecretStr | None = None
+    tradelocker_account_id: str
+    broker_symbol: str
+
+    @model_validator(mode="after")
+    def validate_authentication_settings(self) -> TradeLockerDiagnosticSettings:
+        if self.tradelocker_refresh_token is None and not all(
+            (self.tradelocker_username, self.tradelocker_password, self.tradelocker_server)
+        ):
+            raise ValueError(
+                "TRADELOCKER_USERNAME, TRADELOCKER_PASSWORD and TRADELOCKER_SERVER "
+                "are required unless TRADELOCKER_REFRESH_TOKEN is set"
+            )
+        if not self.tradelocker_account_id.strip():
+            raise ValueError("TRADELOCKER_ACCOUNT_ID must not be empty")
+        if not self.broker_symbol.strip():
+            raise ValueError("BROKER_SYMBOL must not be empty")
+        return self
+
+
 @lru_cache(maxsize=1)
 def get_settings() -> EngineSettings:
     return EngineSettings()
